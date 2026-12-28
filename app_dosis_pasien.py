@@ -3,6 +3,7 @@
 import io, re, itertools
 import pandas as pd
 import streamlit as st
+import bapeten
 
 GENDER = {"f": "F", "p": "F", "m": "M", "l": "M"}
 LABELS = {"kv": "kV", "kvp": "kV", "mas": "mAs", "kg": "BB", "bb": "BB", "ctdi": "CTDIvol", "ctdivol": "CTDIvol", "dlp": "DLP"}
@@ -140,16 +141,21 @@ c[0].metric("Radiografi Umum", len(rows["GR"])); c[1].metric("CT Scan", len(rows
 c[2].metric("Remark kosong", empty); c[3].metric("Modalitas lain", skipped)
 
 sheets = {}
-for key, title in (("GR", "Radiografi Umum"), ("CT", "CT Scan")):
-    if not rows[key]: continue
-    df = pd.DataFrame(rows[key])
-    st.subheader(title)
-    n_check = int((df["Status"] == "Cek").sum())
-    if n_check: st.warning(f"{n_check} baris perlu dicek. Isi atau perbaiki nilainya, lalu ubah Status menjadi OK.")
-    df = df.sort_values("Status", kind="stable")  # 'Cek' tampil paling atas
-    sheets[title] = st.data_editor(df, hide_index=True, key=f"{key}_{up.name}_{choice}")
-
-if sheets:
-    st.download_button("Unduh Excel", to_excel(sheets), file_name="Dosis_Pasien.xlsx", type="primary")
-else:
-    st.info("Tidak ada baris yang bisa dibaca.")
+tab_read, tab_bapeten = st.tabs(["Hasil baca", "Download BAPETEN"])
+with tab_read:
+    for key, title in (("GR", "Radiografi Umum"), ("CT", "CT Scan")):
+        if not rows[key]: continue
+        df = pd.DataFrame(rows[key])
+        for col in ("kV", "mAs", "Berat badan (kg)", "CTDIvol (mGy)", "DLP (mGy.cm)"):
+            if col in df and col not in src.columns: df[col] = df[col].astype(float)
+        st.subheader(title)
+        n_check = int((df["Status"] == "Cek").sum())
+        if n_check: st.warning(f"{n_check} baris perlu dicek. Isi atau perbaiki nilainya, lalu ubah Status menjadi OK.")
+        df = df.sort_values("Status", kind="stable")  # 'Cek' tampil paling atas
+        sheets[title] = st.data_editor(df, hide_index=True, key=f"{key}_{up.name}_{choice}")
+    if sheets:
+        st.download_button("Unduh hasil baca (Excel)", to_excel(sheets), file_name="Dosis_Pasien.xlsx")
+    else:
+        st.info("Tidak ada baris yang bisa dibaca.")
+with tab_bapeten:
+    bapeten.menu(src, sheets)
