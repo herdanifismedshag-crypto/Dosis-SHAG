@@ -31,6 +31,14 @@ def age_years(v):
     elif re.search(r"\d\s*(D|HR|HARI)", s): x /= 365
     return int(x)
 
+def to_date(v):
+    """Tanggal ISO (2026-03-04) dibaca tahun-bulan-hari, selain itu hari-bulan-tahun."""
+    if pd.isna(v): return pd.NaT
+    if isinstance(v, str):
+        v = v.strip()
+        return pd.to_datetime(v, errors="coerce", dayfirst=not re.match(r"\d{4}", v))
+    return pd.to_datetime(v, errors="coerce")
+
 def gender(v):
     s = str(v).strip().upper()
     if s in ("F", "P", "FEMALE", "PEREMPUAN", "WANITA"): return "Female"
@@ -73,12 +81,12 @@ def menu(src, sheets):
     out = pd.DataFrame(index=df.index)
     out["code"], out["name"] = get("Kode Pasien"), get("Nama Pasien")
     out["exam"] = get("Jenis pemeriksaan").fillna("TANPA NAMA").astype(str).str.strip().str.upper()
-    date = pd.to_datetime(get("Tanggal"), errors="coerce", dayfirst=True)
+    date = pd.to_datetime(get("Tanggal").map(to_date))
     out["date"] = date
     out["gender"] = df["Gender"].map(gender).fillna(get("Gender").map(gender))
     age = get("Umur").map(age_years)
     if pick["Tanggal lahir"] != NONE:
-        born = pd.to_datetime(get("Tanggal lahir"), errors="coerce", dayfirst=True)
+        born = pd.to_datetime(get("Tanggal lahir").map(to_date))
         age = age.fillna((date - born).dt.days // 365.25)
     out["age"] = pd.to_numeric(age, errors="coerce")
     out["weight"] = pd.to_numeric(get("Berat badan"), errors="coerce")
@@ -88,7 +96,7 @@ def menu(src, sheets):
     doses = ["CTDIvol (mGy)", "DLP (mGy.cm)"] if ct else ["kV", "mAs"]
     for c in doses: out[c] = pd.to_numeric(df[c], errors="coerce")
     out["category"] = out["age"].map(lambda a: None if pd.isna(a) else "Bayi" if a <= bayi_max else "Dewasa" if a >= adult_min else "Anak")
-    out = out[(df["Status"] == "OK") & out[doses].notna().all(axis=1)]
+    bad = (df["Status"] != "OK") | out[doses].isna().any(axis=1)
 
     f1, f2 = st.columns([2, 1])
     exams = f1.multiselect("Jenis pemeriksaan", sorted(out["exam"].unique()), placeholder="Semua jenis pemeriksaan", key=f"ex_{mod}")
@@ -100,14 +108,28 @@ def menu(src, sheets):
     no_weight = g3.checkbox("Sertakan data tanpa berat badan", False)
     phase = st.selectbox("No of Phase untuk semua baris CT yang diunduh", ["", "0", "1", "2", "3", ">=4"]) if ct else None
 
-    if exams: out = out[out["exam"].isin(exams)]
-    if start: out = out[out["date"] >= pd.Timestamp(start)]
-    if end: out = out[out["date"] < pd.Timestamp(end) + pd.Timedelta(days=1)]
-    need = ["gender", "age"] + ([] if no_weight else ["weight"])
-    dropped = int(out[need].isna().any(axis=1).sum())
-    out = out.dropna(subset=need)
-    if cat != "Semua kategori": out = out[out["category"] == cat]
-    if dropped: st.warning(f"{dropped} baris dikecualikan karena gender, umur, atau berat badan kosong.")
+    reason = pd.Series("", index=out.index)
+    def drop(mask, text):
+        reason.loc[mask & (reason == "")] = text
+    drop(bad, "Status Cek atau dosis kosong")
+    if exams: drop(~out["exam"].isin(exams), "Di luar filter jenis pemeriksaan")
+    if start or end: drop(out["date"].isna(), "Tanggal kosong / tidak terbaca")
+    if start: drop(out["date"] < pd.Timestamp(start), "Di luar rentang tanggal")
+    if end: drop(out["date"] >= pd.Timestamp(end) + pd.Timedelta(days=1), "Di luar rentang tanggal")
+    drop(out["gender"].isna(), "Gender kosong")
+    drop(out["age"].isna(), "Umur kosong")
+    if not no_weight: drop(out["weight"].isna(), "Berat badan kosong")
+    if cat != "Semua kategori": drop(out["category"] != cat, "Kategori usia lain")
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total baris", len(out)); m2.metric("Ikut diunduh", int((reason == "").sum())); m3.metric("Tidak ikut", int((reason != "").sum()))
+    if (reason != "").any():
+        with st.expander("Kenapa ada baris yang tidak ikut?", expanded=True):
+            st.dataframe(reason[reason != ""].value_counts().rename_axis("Alasan").reset_index(name="Jumlah"), hide_index=True)
+            excluded = df.loc[reason != ""].assign(Alasan=reason[reason != ""])
+            st.download_button("Unduh daftar baris yang tidak ikut (CSV)", excluded.to_csv(index=False).encode("utf-8-sig"),
+                               file_name="Tidak_ikut.csv", key=f"ex_csv_{mod}")
+    out = out[reason == ""]
     if out.empty:
         st.info("Tidak ada data yang memenuhi filter."); return
     if ct and not phase:
