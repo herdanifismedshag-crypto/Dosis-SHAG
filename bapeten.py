@@ -46,6 +46,7 @@ def gender(v):
     if s in ("M", "L", "MALE", "LAKI-LAKI", "PRIA"): return "Male"
     return None
 
+CHEST_KV = "Chest (PA/AP menurut kV)"
 OTHER = "Lainnya (tidak dilaporkan)"
 ANATOMY = [  # (kata kunci, proyeksi yang ada di daftar, nama dasar)
     (r"CHEST|THORAX|TORAKS", ("AP", "PA"), "Chest"), (r"ABDOMEN", ("AP",), "Abdomen"),
@@ -160,12 +161,27 @@ def menu(src, sheets):
     table = pd.DataFrame(sorted(set(pairs)), columns=["Deskripsi di file", "Body part"])
     table["Jumlah"] = [pairs.count((a, b)) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
     table["Jenis pemeriksaan"] = [classify(a, b) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
+    if not ct:
+        for i, (a, b) in enumerate(zip(table["Deskripsi di file"], table["Body part"])):
+            view_free = re.sub(r"\b(?:AP|PA)\b", " ", a.upper().replace("_", " "))
+            if categorize(f"{view_free} PA", b) == "Chest PA":
+                table.at[i, "Jenis pemeriksaan"] = CHEST_KV
+        standard_options = [CHEST_KV] + standard
+    else:
+        standard_options = standard
     st.markdown("**Kategori per anatomi** (lengkapi yang kosong)")
     table = st.data_editor(table, hide_index=True, key=f"anat_{mod}_{hash(tuple(pairs))}",
                            disabled=["Deskripsi di file", "Body part", "Jumlah"],
-                           column_config={"Jenis pemeriksaan": st.column_config.SelectboxColumn(options=standard + [OTHER])})
+                           column_config={"Jenis pemeriksaan": st.column_config.SelectboxColumn(options=standard_options + [OTHER])})
     chosen = {(r["Deskripsi di file"], r["Body part"]): r["Jenis pemeriksaan"] for _, r in table.iterrows()}
     out["exam"] = [chosen[x] if pd.notna(chosen[x]) else "" for x in pairs]
+    if not ct:  # aturan chest: kV > 100 = PA, kV < 100 = AP, tepat 100 tidak ditentukan
+        is_chest = out["exam"].isin([CHEST_KV, "Chest PA", "Chest AP"])
+        out.loc[is_chest, "exam"] = out.loc[is_chest, "kV"].map(
+            lambda kv: "Chest PA" if kv > 100 else "Chest AP" if kv < 100 else "")
+        out["view"] = out["exam"].map({"Chest PA": "PA", "Chest AP": "AP"})
+        out["position"] = out["exam"].map({"Chest PA": "Standing", "Chest AP": "Supine"})
+        out["fdd"] = 150
     bad = (df["Status"] != "OK") | out[doses].isna().any(axis=1)
 
     f1, f2 = st.columns([2, 1])
@@ -211,7 +227,7 @@ def menu(src, sheets):
     if ct:
         columns = ["code", "name", "gender", "age", "weight", "phase"] + doses
     else:  # kolom None sengaja dikosongkan: Posisi, Proyeksi, FDD, mA, s, Skin Dose, DAP
-        columns = ["code", "name", "gender", "age", "weight", None, None, None, "kV", None, None, "mAs", None, None]
+        columns = ["code", "name", "gender", "age", "weight", "position", "view", "fdd", "kV", None, None, "mAs", None, None]
     files, summary = {}, []
     for (exam, category), g in out.groupby(["exam", "category"]):
         safe = re.sub(r"[^A-Za-z0-9]+", "_", exam).strip("_")
