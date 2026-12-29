@@ -77,6 +77,32 @@ def categorize(desc, part):
     match = [x for x in projections if x in found]
     return f"{base} {match[0]}" if len(match) == 1 and len(found) == 1 else None
 
+CT_STANDARD = ["CT Abdomen Kontras", "CT Abdomen Nonkontras", "CT Abdo Pelvis Kontras",
+               "CT Abdo Pelvis Nonkontras", "CT Cardiac Studies Kontras", "CT Chest Kontras",
+               "CT Chest Nonkontras", "CT Head Kontras", "CT Head Nonkontras", "CT Neck Kontras",
+               "CT Urologi Nonkontras"]
+CT_ANATOMY = [(r"ABDO", "Abdomen"), (r"CARDIAC|CORONAR|JANTUNG|CTCA", "Cardiac Studies"),
+              (r"CHEST|THORAX|TORAKS", "Chest"), (r"HEAD|BRAIN|KEPALA", "Head"), (r"NECK|LEHER", "Neck"),
+              (r"UROLOG|UROGRA|STONOGRA|KUB", "Urologi")]
+NO_CONTRAST = r"\b(?:NON[- ]?(?:KONTRAS|CONTRAST)|TANPA KONTRAS|WITHOUT CONTRAST|W/O CONTRAST|PLAIN|POLOS)\b"
+CONTRAST = r"\b(?:KONTRAS|CONTRAST|CE)\b|\+ ?C\b"
+
+def categorize_ct(desc, part):
+    """Nama baku CT. None bila anatomi atau status kontras tidak jelas."""
+    desc, part = str(desc).upper().replace("_", " "), str(part).upper().replace("_", " ")
+    for text in (desc, part):
+        hits = [base for key, base in CT_ANATOMY if re.search(r"\b(?:" + key + ")", text)]
+        if "Urologi" in hits: hits = ["Urologi"]
+        if "Abdomen" in hits and re.search(r"PELVI", text):
+            hits[hits.index("Abdomen")] = "Abdo Pelvis"
+        if hits: break
+    if len(hits) != 1: return None
+    plain = bool(re.search(NO_CONTRAST, desc))
+    contrast = bool(re.search(CONTRAST, re.sub(NO_CONTRAST, " ", desc)))
+    if plain == contrast: return None
+    name = f"CT {hits[0]} {'Kontras' if contrast else 'Nonkontras'}"
+    return name if name in CT_STANDARD else None
+
 def fill(template, records, columns):
     wb = openpyxl.load_workbook(os.path.join(HERE, template))
     ws = wb["Sheet1"]
@@ -128,22 +154,22 @@ def menu(src, sheets):
     doses = ["CTDIvol (mGy)", "DLP (mGy.cm)"] if ct else ["kV", "mAs"]
     for c in doses: out[c] = pd.to_numeric(df[c], errors="coerce")
     out["category"] = out["age"].map(lambda a: None if pd.isna(a) else "Bayi" if a <= bayi_max else "Dewasa" if a >= adult_min else "Anak")
-    if not ct:
-        text = lambda f: get(f).fillna("").astype(str).str.strip()
-        pairs = list(zip(text("Jenis pemeriksaan"), text("Body part")))
-        table = pd.DataFrame(sorted(set(pairs)), columns=["Deskripsi di file", "Body part"])
-        table["Jumlah"] = [pairs.count((a, b)) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
-        table["Jenis pemeriksaan"] = [categorize(a, b) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
-        st.markdown("**Kategori per anatomi** (lengkapi yang kosong)")
-        table = st.data_editor(table, hide_index=True, key=f"anat_{hash(tuple(pairs))}",
-                               disabled=["Deskripsi di file", "Body part", "Jumlah"],
-                               column_config={"Jenis pemeriksaan": st.column_config.SelectboxColumn(options=STANDARD + [OTHER])})
-        chosen = {(r["Deskripsi di file"], r["Body part"]): r["Jenis pemeriksaan"] for _, r in table.iterrows()}
-        out["exam"] = [chosen[x] if pd.notna(chosen[x]) else "" for x in pairs]
+    standard, classify = (CT_STANDARD, categorize_ct) if ct else (STANDARD, categorize)
+    text = lambda f: get(f).fillna("").astype(str).str.strip()
+    pairs = list(zip(text("Jenis pemeriksaan"), text("Body part")))
+    table = pd.DataFrame(sorted(set(pairs)), columns=["Deskripsi di file", "Body part"])
+    table["Jumlah"] = [pairs.count((a, b)) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
+    table["Jenis pemeriksaan"] = [classify(a, b) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
+    st.markdown("**Kategori per anatomi** (lengkapi yang kosong)")
+    table = st.data_editor(table, hide_index=True, key=f"anat_{mod}_{hash(tuple(pairs))}",
+                           disabled=["Deskripsi di file", "Body part", "Jumlah"],
+                           column_config={"Jenis pemeriksaan": st.column_config.SelectboxColumn(options=standard + [OTHER])})
+    chosen = {(r["Deskripsi di file"], r["Body part"]): r["Jenis pemeriksaan"] for _, r in table.iterrows()}
+    out["exam"] = [chosen[x] if pd.notna(chosen[x]) else "" for x in pairs]
     bad = (df["Status"] != "OK") | out[doses].isna().any(axis=1)
 
     f1, f2 = st.columns([2, 1])
-    exams = f1.multiselect("Jenis pemeriksaan", sorted(set(out["exam"]) - {"", OTHER}, key=lambda x: STANDARD.index(x) if x in STANDARD else 99), placeholder="Semua jenis pemeriksaan", key=f"ex_{mod}")
+    exams = f1.multiselect("Jenis pemeriksaan", sorted(set(out["exam"]) - {"", OTHER}, key=lambda x: standard.index(x) if x in standard else 99), placeholder="Semua jenis pemeriksaan", key=f"ex_{mod}")
     cat = f2.selectbox("Kategori usia", ["Dewasa", "Anak", "Bayi", "Semua kategori"], key=f"cat_{mod}")
     g1, g2, g3 = st.columns(3)
     start = g1.date_input("Dari tanggal", value=None, format="DD/MM/YYYY", key=f"d1_{mod}")
