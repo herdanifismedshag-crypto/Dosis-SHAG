@@ -63,9 +63,13 @@ def parse_gr(text):
     out.update({"Status": status, "Catatan": note})
     return out
 
+CT5 = re.compile(r"/\s*".join([r"(?<![\d.,])(\d+(?:[.,]\d+)?)[^\d/]{0,6}?"] + [r"(\d+(?:[.,]\d+)?)\s*"] * 4).replace(r"/\s*(", r"/+\s*("))
+
 def parse_ct(text):
     text = re.sub(r"(?<![\d.,])(\d{1,2})[.,](\d{3})(?![\d.,])", r"\1\2", str(text))
     gender, name, nums = tokens(text)
+    five = CT5.search(re.sub(r"_x000D_", " ", text, flags=re.I))
+    if five: nums = [(None, float(x.replace(",", "."))) for x in five.groups()]
     out = {"Gender": gender, "Nama di remark": name, "CTDIvol (mGy)": None, "DLP (mGy.cm)": None}
     lab = {k: v for k, v in nums if k in ("CTDIvol", "DLP")}
     vals = [v for _, v in nums]
@@ -104,6 +108,7 @@ def guess_modality(row, mod_col, remark):
         if m.startswith("CT"): return "CT"
         if m in ("CR", "DX", "DR", "XR") or "GENERAL" in m: return "GR"
         return None
+    if CT5.search(re.sub(r"_x000D_", " ", str(remark), flags=re.I)): return "CT"
     gender, _, nums = tokens(remark)
     if len(nums) >= 5: return "CT"
     if len(nums) == 2 and max(v for _, v in nums) > 120 and gender is None: return "CT"
@@ -123,6 +128,7 @@ st.set_page_config(page_title="Dosis Radiasi Pasien", layout="wide")
 hospital = st.sidebar.text_input("Nama rumah sakit", "Rumah Sakit")
 choice = st.sidebar.radio("Jenis pemeriksaan di file", ["Otomatis", "Radiografi Umum", "CT Scan"])
 st.title("Dosis radiasi pasien")
+st.sidebar.caption("Versi aplikasi: 8")
 st.caption(f"{hospital}. Unggah ekspor RIS, periksa hasil baca, lalu unduh Excel.")
 
 ups = st.file_uploader("File Excel / CSV (boleh lebih dari satu)", type=["xlsx", "xls", "csv"], accept_multiple_files=True)
