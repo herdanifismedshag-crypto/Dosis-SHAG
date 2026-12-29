@@ -9,6 +9,7 @@ FIELDS = {
     "Kode Pasien": ["PATIENT_ID", "PAT_ID", "PID", "MRN", "NO_RM", "RM", "PATIENT_NO"],
     "Nama Pasien": ["PATIENT_NAME", "PAT_NAME", "PATIENT_NM", "NAMA"],
     "Jenis pemeriksaan": ["STUDY_DESC", "EXAM_DESC", "DESCRIPTION", "EXAM_NAME", "REQUEST_NAME", "PEMERIKSAAN", "BODYPART"],
+    "Body part": ["BODYPART", "BODY_PART", "ANATOMI"],
     "Tanggal": ["SCAN_DTTM", "ARRIVE_DTTM", "STUDY_DATE", "STUDY_DTTM", "EXAM_DATE", "TANGGAL"],
     "Gender": ["SEX", "GENDER", "JENIS_KELAMIN"],
     "Umur": ["AGE", "UMUR", "USIA"],
@@ -44,6 +45,37 @@ def gender(v):
     if s in ("F", "P", "FEMALE", "PEREMPUAN", "WANITA"): return "Female"
     if s in ("M", "L", "MALE", "LAKI-LAKI", "PRIA"): return "Male"
     return None
+
+OTHER = "Lainnya (tidak dilaporkan)"
+ANATOMY = [  # (kata kunci, proyeksi yang ada di daftar, nama dasar)
+    (r"CHEST|THORAX|TORAKS", ("AP", "PA"), "Chest"), (r"ABDOMEN", ("AP",), "Abdomen"),
+    (r"ANKLE", ("AP",), "Ankle joint"), (r"ANTEBRACHI|FOREARM", ("AP",), "Antebrachia"),
+    (r"BNO|KUB", ("AP",), "BNO"), (r"CERVICAL|SERVIKAL|C[- ]SPINE", ("AP", "LAT"), "Cervical"),
+    (r"FEMUR", ("AP",), "Femur"), (r"GENU|KNEE", ("AP", "LAT"), "Genu"),
+    (r"LUMB|L[- ]SPINE", ("AP", "LAT"), "Lumbar Spine"), (r"MANUS|HAND", ("AP",), "Manus"),
+    (r"PEDIS|FOOT", ("AP",), "Pedis"), (r"PELVI", ("AP",), "Pelvis"), (r"SHOULDER", (), "Shoulder"),
+    (r"SKULL|CRANIUM|SCHEDEL|KEPALA", ("AP", "LAT"), "Skull"),
+    (r"CRURIS|TIBIA|FIBULA", (), "GR-Cruris/Tibia Fibula"), (r"WRIST", ("AP",), "Wrist joint"),
+    (r"WATER", (), "Waters"),
+]
+STANDARD = ["Abdomen AP", "Ankle joint AP", "Antebrachia AP", "BNO AP", "Chest AP", "Chest PA",
+            "Cervical LAT", "Cervical AP", "Femur AP", "Genu AP", "Genu LAT", "Lumbar Spine AP",
+            "Lumbar Spine LAT", "Manus AP", "Pedis AP", "Pelvis AP", "Shoulder", "Skull AP",
+            "Skull LAT", "GR-Cruris/Tibia Fibula", "Wrist joint AP", "Waters"]
+
+def categorize(desc, part):
+    """Nama baku dari deskripsi (atau body part). None bila tidak pasti."""
+    desc, part = str(desc).upper().replace("_", " "), str(part).upper().replace("_", " ")
+    for text in (desc, part):
+        hits = [a for a in ANATOMY if re.search(r"\b(?:" + a[0] + ")", text)]
+        if hits: break
+    if len(hits) != 1: return None
+    _, projections, base = hits[0]
+    if not projections: return base
+    found = {x[:3] for x in re.findall(r"\b(AP|PA|LAT(?:ERAL)?)\b", desc)}
+    if not found: return f"{base} {projections[0]}" if len(projections) == 1 else None
+    match = [x for x in projections if x in found]
+    return f"{base} {match[0]}" if len(match) == 1 and len(found) == 1 else None
 
 def fill(template, records, columns):
     wb = openpyxl.load_workbook(os.path.join(HERE, template))
@@ -96,10 +128,22 @@ def menu(src, sheets):
     doses = ["CTDIvol (mGy)", "DLP (mGy.cm)"] if ct else ["kV", "mAs"]
     for c in doses: out[c] = pd.to_numeric(df[c], errors="coerce")
     out["category"] = out["age"].map(lambda a: None if pd.isna(a) else "Bayi" if a <= bayi_max else "Dewasa" if a >= adult_min else "Anak")
+    if not ct:
+        text = lambda f: get(f).fillna("").astype(str).str.strip()
+        pairs = list(zip(text("Jenis pemeriksaan"), text("Body part")))
+        table = pd.DataFrame(sorted(set(pairs)), columns=["Deskripsi di file", "Body part"])
+        table["Jumlah"] = [pairs.count((a, b)) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
+        table["Jenis pemeriksaan"] = [categorize(a, b) for a, b in zip(table["Deskripsi di file"], table["Body part"])]
+        st.markdown("**Kategori per anatomi** (lengkapi yang kosong)")
+        table = st.data_editor(table, hide_index=True, key=f"anat_{hash(tuple(pairs))}",
+                               disabled=["Deskripsi di file", "Body part", "Jumlah"],
+                               column_config={"Jenis pemeriksaan": st.column_config.SelectboxColumn(options=STANDARD + [OTHER])})
+        chosen = {(r["Deskripsi di file"], r["Body part"]): r["Jenis pemeriksaan"] for _, r in table.iterrows()}
+        out["exam"] = [chosen[x] if pd.notna(chosen[x]) else "" for x in pairs]
     bad = (df["Status"] != "OK") | out[doses].isna().any(axis=1)
 
     f1, f2 = st.columns([2, 1])
-    exams = f1.multiselect("Jenis pemeriksaan", sorted(out["exam"].unique()), placeholder="Semua jenis pemeriksaan", key=f"ex_{mod}")
+    exams = f1.multiselect("Jenis pemeriksaan", sorted(set(out["exam"]) - {"", OTHER}, key=lambda x: STANDARD.index(x) if x in STANDARD else 99), placeholder="Semua jenis pemeriksaan", key=f"ex_{mod}")
     cat = f2.selectbox("Kategori usia", ["Dewasa", "Anak", "Bayi", "Semua kategori"], key=f"cat_{mod}")
     g1, g2, g3 = st.columns(3)
     start = g1.date_input("Dari tanggal", value=None, format="DD/MM/YYYY", key=f"d1_{mod}")
@@ -112,6 +156,7 @@ def menu(src, sheets):
     def drop(mask, text):
         reason.loc[mask & (reason == "")] = text
     drop(bad, "Status Cek atau dosis kosong")
+    drop(out["exam"].isin(["", OTHER]), "Jenis pemeriksaan belum dikategorikan / tidak dilaporkan")
     if exams: drop(~out["exam"].isin(exams), "Di luar filter jenis pemeriksaan")
     if start or end: drop(out["date"].isna(), "Tanggal kosong / tidak terbaca")
     if start: drop(out["date"] < pd.Timestamp(start), "Di luar rentang tanggal")
