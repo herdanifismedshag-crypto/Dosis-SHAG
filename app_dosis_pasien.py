@@ -12,7 +12,7 @@ NUM = re.compile(r"\d+(?:[.,]\d+)?")
 def tokens(text):
     """Pecah remark dengan '/', kembalikan (gender, nama, [(label, angka)])."""
     gender, names, nums = None, [], []
-    for part in str(text).split("/"):
+    for part in re.sub(r"_x000D_", " ", str(text), flags=re.I).split("/"):
         part = part.strip()
         if part.lower() in GENDER:
             gender = GENDER[part.lower()]; continue
@@ -42,7 +42,8 @@ def parse_gr(text):
     if len(free) == len(need) and need:
         valid = [dict(zip(need, p)) for p in itertools.permutations(free) if all(RULES[k](v) for k, v in zip(need, p))]
         standard = dict(zip(need, free))
-        if standard in valid and standard.get("mAs", 0) <= 50:
+        swapped = standard.get("BB", 99) < 10 <= standard.get("mAs", 0)
+        if standard in valid and standard.get("mAs", 0) <= 50 and not swapped:
             got.update(standard)
         else:
             clear = [v for v in valid if v.get("mAs", 0) < 40]
@@ -63,13 +64,15 @@ def parse_gr(text):
     return out
 
 def parse_ct(text):
+    text = re.sub(r"(?<![\d.,])(\d{1,2})[.,](\d{3})(?![\d.,])", r"\1\2", str(text))
     gender, name, nums = tokens(text)
     out = {"Gender": gender, "Nama di remark": name, "CTDIvol (mGy)": None, "DLP (mGy.cm)": None}
     lab = {k: v for k, v in nums if k in ("CTDIvol", "DLP")}
     vals = [v for _, v in nums]
     out["Berat badan (kg)"] = None
     if len(vals) == 5:  # format: inisial/kV/mAs/CTDIvol/DLP/BB (kV dan mAs diabaikan)
-        _, _, ctdi, dlp, bb = vals
+        _, _, first, second, bb = vals
+        ctdi, dlp = sorted((first, second))  # yang kecil CTDIvol, yang besar DLP
         if 0.5 <= ctdi <= 100 and 10 <= dlp <= 10000 and dlp > ctdi and is_bb(bb):
             out.update({"CTDIvol (mGy)": ctdi, "DLP (mGy.cm)": dlp, "Berat badan (kg)": bb,
                         "Status": "OK", "Catatan": ""})
