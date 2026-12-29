@@ -112,16 +112,28 @@ choice = st.sidebar.radio("Jenis pemeriksaan di file", ["Otomatis", "Radiografi 
 st.title("Dosis radiasi pasien")
 st.caption(f"{hospital}. Unggah ekspor RIS, periksa hasil baca, lalu unduh Excel.")
 
-up = st.file_uploader("File Excel / CSV", type=["xlsx", "xls", "csv"])
-if up is None: st.stop()
-try:
-    src = pd.read_csv(up) if up.name.lower().endswith(".csv") else pd.read_excel(up)
-except Exception as e:
-    st.error(f"File tidak dapat dibaca: {e}"); st.stop()
-
-remark_col = find_remark_column(src)
-if remark_col is None:
-    st.error("Kolom TECHNOTE_REMARKS tidak ditemukan. Pastikan judul kolom ada di baris pertama."); st.stop()
+ups = st.file_uploader("File Excel / CSV (boleh lebih dari satu)", type=["xlsx", "xls", "csv"], accept_multiple_files=True)
+if not ups: st.stop()
+frames = []
+for f in ups:
+    try:
+        df_f = pd.read_csv(f) if f.name.lower().endswith(".csv") else pd.read_excel(f)
+    except Exception as e:
+        st.error(f"{f.name} tidak dapat dibaca: {e}"); continue
+    col = find_remark_column(df_f)
+    if col is None:
+        st.error(f"{f.name}: kolom TECHNOTE_REMARKS tidak ditemukan. File ini dilewati."); continue
+    df_f = df_f.rename(columns={col: "TECHNOTE_REMARKS"})
+    df_f["File sumber"] = f.name
+    frames.append(df_f)
+if not frames: st.stop()
+src = pd.concat(frames, ignore_index=True)
+remark_col = "TECHNOTE_REMARKS"
+files_key = "_".join(f"{f.name}{f.size}" for f in ups)
+same = src.drop(columns="File sumber").astype(str).duplicated()
+if same.any() and st.checkbox(f"Buang {int(same.sum())} baris ganda (semua kolom sama persis)"):
+    src = src[~same].reset_index(drop=True); files_key += "_unik"
+st.caption(f"{len(frames)} file digabung, {len(src):,} baris.")
 mod_col = next((c for c in src.columns if "MODAL" in str(c).upper()), None)
 
 rows = {"GR": [], "CT": []}
@@ -152,7 +164,7 @@ with tab_read:
         n_check = int((df["Status"] == "Cek").sum())
         if n_check: st.warning(f"{n_check} baris perlu dicek. Isi atau perbaiki nilainya, lalu ubah Status menjadi OK.")
         df = df.sort_values("Status", kind="stable")  # 'Cek' tampil paling atas
-        sheets[title] = st.data_editor(df, hide_index=True, key=f"{key}_{up.name}_{choice}")
+        sheets[title] = st.data_editor(df, hide_index=True, key=f"{key}_{files_key}_{choice}")
     if sheets:
         st.download_button("Unduh hasil baca (Excel)", to_excel(sheets), file_name="Dosis_Pasien.xlsx")
     else:
