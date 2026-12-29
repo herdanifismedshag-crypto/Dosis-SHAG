@@ -67,10 +67,19 @@ def parse_ct(text):
     out = {"Gender": gender, "Nama di remark": name, "CTDIvol (mGy)": None, "DLP (mGy.cm)": None}
     lab = {k: v for k, v in nums if k in ("CTDIvol", "DLP")}
     vals = [v for _, v in nums]
+    out["Berat badan (kg)"] = None
+    if len(vals) == 5:  # format: inisial/kV/mAs/CTDIvol/DLP/BB (kV dan mAs diabaikan)
+        _, _, ctdi, dlp, bb = vals
+        if 0.5 <= ctdi <= 100 and 10 <= dlp <= 10000 and dlp > ctdi and is_bb(bb):
+            out.update({"CTDIvol (mGy)": ctdi, "DLP (mGy.cm)": dlp, "Berat badan (kg)": bb,
+                        "Status": "OK", "Catatan": ""})
+        else:
+            out.update({"Status": "Cek", "Catatan": "Urutan tidak sesuai kV/mAs/CTDI/DLP/BB"})
+        return out
     if len(lab) == 2: ctdi, dlp = lab["CTDIvol"], lab["DLP"]
     elif len(vals) == 2: ctdi, dlp = sorted(vals)
     else:
-        out.update({"Status": "Cek", "Catatan": f"Butuh 2 angka, terbaca {len(vals)}"}); return out
+        out.update({"Status": "Cek", "Catatan": f"Jumlah angka tidak sesuai ({len(vals)})"}); return out
     out.update({"CTDIvol (mGy)": ctdi, "DLP (mGy.cm)": dlp})
     ok = 0.5 <= ctdi <= 100 and 10 <= dlp <= 10000 and dlp > ctdi
     note = "" if ok else "Di luar rentang"
@@ -93,6 +102,7 @@ def guess_modality(row, mod_col, remark):
         if m in ("CR", "DX", "DR", "XR") or "GENERAL" in m: return "GR"
         return None
     gender, _, nums = tokens(remark)
+    if len(nums) >= 5: return "CT"
     if len(nums) == 2 and max(v for _, v in nums) > 120 and gender is None: return "CT"
     return "GR"
 
